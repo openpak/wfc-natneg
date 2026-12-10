@@ -19,6 +19,7 @@ type GameInfo struct {
 
 var (
 	gameList           []GameInfo
+	loadedGameListPath string
 	readGameList       = false
 	gameListIDLookup   = map[int]int{}
 	gameListNameLookup = map[string]int{}
@@ -69,18 +70,33 @@ func GetGameIDOrPanic(name string) int {
 	return id
 }
 
+func resolveGameListPath() string {
+	if p := strings.TrimSpace(os.Getenv("WFC_GAME_LIST_FILE")); p != "" {
+		return p
+	}
+	for _, p := range []string{"/data/game_list.tsv", "game_list.tsv"} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "game_list.tsv"
+}
+
 func ReadGameList() {
+	path := resolveGameListPath()
+
 	mutex.Lock()
 	defer mutex.Unlock()
 
-	if readGameList {
+	if readGameList && loadedGameListPath == path {
 		return
 	}
 
-	file, err := os.Open("game_list.tsv")
+	file, err := os.Open(path)
 	if err != nil {
 		panic(err)
 	}
+	defer file.Close()
 
 	reader := csv.NewReader(file)
 	reader.Comma = '\t'
@@ -129,6 +145,7 @@ func ReadGameList() {
 	}
 
 	readGameList = true
+	loadedGameListPath = path
 }
 
 func GetExpectedUnitCode(gameName string) byte {
