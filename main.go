@@ -27,6 +27,7 @@ func main() {
 	defer natneg.Shutdown()
 	mux := http.NewServeMux()
 	h := http.NewServeMux()
+	h.HandleFunc("GET /internal/network", natneg.Network)
 	h.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
 	h.Handle("/", service.Guard(mux))
 	addr := os.Getenv("WFC_HTTP_ADDR")

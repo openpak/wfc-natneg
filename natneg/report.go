@@ -10,7 +10,8 @@ import (
 )
 
 func (session *NATNEGSession) handleReport(conn net.PacketConn, addr net.Addr, buffer []byte, _moduleName string, version byte) {
-	if len(buffer) < 2 {
+	if len(buffer) < 9 {
+		invalidReports.Add(1)
 		logging.Error(_moduleName, "Invalid packet size")
 		return
 	}
@@ -31,8 +32,16 @@ func (session *NATNEGSession) handleReport(conn net.PacketConn, addr net.Addr, b
 	logging.Notice(moduleName, "Report from", aurora.BrightCyan(clientIndex), "result:", aurora.Cyan(result))
 
 	if client, exists := session.Clients[clientIndex]; exists {
-		client.Result[client.ConnectingIndex] = result
 		connecting := session.Clients[client.ConnectingIndex]
+		if connecting == nil || client.ConnectingIndex == clientIndex {
+			return
+		}
+		if result == 1 {
+			successes.Add(1)
+		} else {
+			failures.Add(1)
+		}
+		client.Result[client.ConnectingIndex] = result
 		client.ConnectingIndex = clientIndex
 		client.ConnectAck = false
 

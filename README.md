@@ -44,3 +44,12 @@ docker build -t wfc-natneg .
 ## Licence
 
 AGPL-3.0-only. See [LICENSE](LICENSE).
+
+### NATNEG diagnostics
+
+Set a dedicated WFC_DIAGNOSTICS_KEY of at least 32 bytes to enable bearer
+access to GET /internal/network on the health listener. Pakka's network
+command uses the slug wfc-natneg. Counters reflect client reports across
+games since startup. Connection acknowledgements are not gameplay proof.
+The front proxy carries negotiation traffic only. A game relay would need
+a separate identity and endpoint proof for each gameplay socket.
