@@ -306,12 +306,12 @@ func closeSession(moduleName string, session *NATNEGSession) {
 		return
 	}
 
-	session.Open = false
 	delete(sessions, session.Cookie)
 	mutex.Unlock()
 
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
+	session.Open = false
 
 	// Disconnect each client
 	for _, client := range session.Clients {

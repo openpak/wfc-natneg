@@ -21,6 +21,9 @@ func (session *NATNEGSession) sendConnectRequests(moduleName string) {
 				continue
 			}
 
+			if _, done := sender.Result[destID]; done {
+				continue
+			}
 			if _, hasResult := destination.Result[id]; hasResult {
 				continue
 			}
@@ -31,33 +34,35 @@ func (session *NATNEGSession) sendConnectRequests(moduleName string) {
 			destination.ConnectingIndex = id
 			destination.ConnectAck = false
 
-			go func(session *NATNEGSession, sender *NATNEGClient, destination *NATNEGClient) {
-				for {
-					if !session.Open {
-						return
-					}
-
-					check := false
-
-					if !destination.ConnectAck && destination.ConnectingIndex == sender.Index {
-						check = true
-						sender.sendConnectRequestPacket(natnegConn, destination, session.Version)
-					}
-
-					if !sender.ConnectAck && sender.ConnectingIndex == destination.Index {
-						check = true
-						destination.sendConnectRequestPacket(natnegConn, sender, session.Version)
-					}
-
-					if !check {
-						return
-					}
-
-					time.Sleep(500 * time.Millisecond)
-				}
-			}(session, sender, destination)
+			go session.retryConnect(natnegConn, sender, destination)
+			// A client has one ConnectingIndex. Pair the rest after reports.
+			break
 		}
 	}
+}
+
+func (session *NATNEGSession) retryConnect(conn net.PacketConn, a, b *NATNEGClient) {
+	for !inShutdown.Load() && session.sendPending(conn, a, b) {
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func (session *NATNEGSession) sendPending(conn net.PacketConn, a, b *NATNEGClient) bool {
+	session.mutex.RLock()
+	defer session.mutex.RUnlock()
+	if !session.Open {
+		return false
+	}
+	sent := false
+	if !b.ConnectAck && b.ConnectingIndex == a.Index {
+		a.sendConnectRequestPacket(conn, b, session.Version)
+		sent = true
+	}
+	if !a.ConnectAck && a.ConnectingIndex == b.Index {
+		b.sendConnectRequestPacket(conn, a, session.Version)
+		sent = true
+	}
+	return sent
 }
 
 func (client *NATNEGClient) sendConnectRequestPacket(conn net.PacketConn, destination *NATNEGClient, version byte) {
@@ -76,6 +81,9 @@ func (client *NATNEGClient) sendConnectRequestPacket(conn net.PacketConn, destin
 func (session *NATNEGSession) handleConnectReply(conn net.PacketConn, addr net.Addr, buffer []byte, moduleName string, version byte) {
 	common.MaybeUnused(conn, addr, buffer, moduleName, version)
 
+	if len(buffer) < 2 {
+		return
+	}
 	// portType := buffer[0]
 	clientIndex := buffer[1]
 	// useGamePort := buffer[2]
