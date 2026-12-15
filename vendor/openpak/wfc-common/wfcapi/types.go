@@ -29,6 +29,7 @@ type QR2Request struct {
 	Address, DestAddress                   uint64
 	DestProfileID                          uint32
 	Status, Key, Value, SenderIP, IP1, IP2 string
+	NATClass1, NATClass2                   string `json:",omitempty"`
 	Packet                                 []byte
 	SearchID                               uint64
 	JoinType, Result                       byte

@@ -66,20 +66,32 @@ func (session *NATNEGSession) sendPending(conn net.PacketConn, a, b *NATNEGClien
 }
 
 func (client *NATNEGClient) sendConnectRequestPacket(conn net.PacketConn, destination *NATNEGClient, version byte) {
+	if conn == nil || destination.NegotiateIP == "" || client.ServerIP == "" {
+		return
+	}
 	connectHeader := createPacketHeader(version, NNConnectRequest, destination.Cookie)
 	connectHeader = append(connectHeader, common.IPFormatBytes(client.ServerIP)...)
 	_, port := common.IPFormatToInt(client.ServerIP)
+	if client.PortDelta > 0 {
+		predicted := int(port) + client.PortDelta
+		if predicted >= 1024 && predicted <= 65535 {
+			port = uint16(predicted)
+		}
+	}
 	connectHeader = binary.BigEndian.AppendUint16(connectHeader, port)
 	// Two bytes: "gotyourdata" and "finished"
 	connectHeader = append(connectHeader, 0x42, 0x00)
 
 	destIPAddr, err := net.ResolveUDPAddr("udp", destination.NegotiateIP)
-	common.ShouldNotError(err)
+	if err != nil {
+		logging.Error("NATNEG", "Invalid destination NegotiateIP:", err)
+		return
+	}
 	_, _ = conn.WriteTo(connectHeader, destIPAddr)
 }
 
 func (session *NATNEGSession) handleConnectReply(conn net.PacketConn, addr net.Addr, buffer []byte, moduleName string, version byte) {
-	common.MaybeUnused(conn, addr, buffer, moduleName, version)
+	common.MaybeUnused(conn, buffer, version)
 
 	if len(buffer) < 2 {
 		return
@@ -90,6 +102,10 @@ func (session *NATNEGSession) handleConnectReply(conn net.PacketConn, addr net.A
 	// localIPBytes := buffer[3:7]
 
 	if client, exists := session.Clients[clientIndex]; exists {
+		if !client.matchesPeerIP(addr) {
+			logging.Error(moduleName, "Spoofed CONNECT_ACK for client index", aurora.Cyan(clientIndex), "from", aurora.Cyan(addr.String()))
+			return
+		}
 		client.ConnectAck = true
 	}
 }

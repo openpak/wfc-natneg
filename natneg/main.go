@@ -10,6 +10,7 @@ import (
 	"openpak/wfc-common/httplog"
 	"openpak/wfc-common/logging"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,15 +69,21 @@ type NATNEGSession struct {
 }
 
 type NATNEGClient struct {
-	Cookie          uint32
-	Index           byte
-	ConnectingIndex byte
-	ConnectAck      bool
-	Result          map[byte]byte
-	NegotiateIP     string
-	LocalIP         string
-	ServerIP        string
-	GameName        string
+	Cookie           uint32
+	Index            byte
+	ConnectingIndex  byte
+	ConnectAck       bool
+	Result           map[byte]byte
+	NegotiateIP      string
+	LocalIP          string
+	ServerIP         string
+	GameName         string
+	OwnerIP          string
+	ObservedPorts    map[byte]uint16
+	PortDelta        int
+	SymmetricNAT     bool
+	NATClass         string
+	natReportedToQR2 bool
 }
 
 var (
@@ -205,7 +212,8 @@ func handleConnection(conn net.PacketConn, addr net.Addr, buffer []byte) {
 
 	var session *NATNEGSession
 
-	if command != NNNatifyRequest && command != NNAddressCheckRequest {
+	switch command {
+	case NNInitRequest, NNPreInitRequest:
 		mutex.Lock()
 		var exists bool
 		session, exists = sessions[cookie]
@@ -235,67 +243,61 @@ func handleConnection(conn net.PacketConn, addr net.Addr, buffer []byte) {
 
 		session.mutex.Lock()
 		defer session.mutex.Unlock()
-	}
 
-	switch command {
+	case NNConnectReply, NNReportRequest:
+		mutex.RLock()
+		session = sessions[cookie]
+		mutex.RUnlock()
+		if session == nil {
+			result = "no_session"
+			logging.Warn(moduleName, "Received", aurora.Yellow(commandName(command)), "for unknown session")
+			return
+		}
+
+		if session.Version != version {
+			result = "version_mismatch"
+			logging.Error(moduleName, "Version mismatch")
+			return
+		}
+
+		session.mutex.Lock()
+		defer session.mutex.Unlock()
+		if !session.Open {
+			result = "closed"
+			return
+		}
+
+	case NNInitReply, NNErtTestRequest, NNConnectRequest, NNBackupTestReply, NNAddressCheckReply, NNReportReply, NNPreInitReply:
+		result = "server_command"
+		logging.Warn(moduleName, "Received server command:", aurora.Yellow(commandName(command)))
+		return
+
+	case NNErtTestReply, NNStateUpdate, NNConnectPing, NNBackupTestRequest, NNAddressCheckRequest, NNNatifyRequest:
+		logging.Info(moduleName, "Command:", aurora.Yellow(commandName(command)))
+		return
+
 	default:
 		result = "unknown"
 		logging.Error(moduleName, "Received unknown command type:", aurora.Cyan(command))
+		return
+	}
 
+	switch command {
 	case NNInitRequest:
 		// logging.Info(moduleName, "Command:", aurora.Yellow("NN_INIT"))
 		session.handleInit(conn, addr, buffer[12:], moduleName, version)
-
-	case NNInitReply:
-		logging.Warn(moduleName, "Received server command:", aurora.Yellow("NN_INITACK"))
-
-	case NNErtTestRequest:
-		logging.Warn(moduleName, "Received server command:", aurora.Yellow("NN_ERTTEST"))
-
-	case NNErtTestReply:
-		logging.Info(moduleName, "Command:", aurora.Yellow("NN_ERTACK"))
-
-	case NNStateUpdate:
-		logging.Info(moduleName, "Command:", aurora.Yellow("NN_STATEUPDATE"))
-
-	case NNConnectRequest:
-		logging.Warn(moduleName, "Received server command:", aurora.Yellow("NN_CONNECT"))
 
 	case NNConnectReply:
 		// logging.Info(moduleName, "Command:", aurora.Yellow("NN_CONNECT_ACK"))
 		session.handleConnectReply(conn, addr, buffer[12:], moduleName, version)
 
-	case NNConnectPing:
-		logging.Info(moduleName, "Command:", aurora.Yellow("NN_CONNECT_PING"))
-
-	case NNBackupTestRequest:
-		logging.Info(moduleName, "Command:", aurora.Yellow("NN_BACKUP_TEST"))
-
-	case NNBackupTestReply:
-		logging.Warn(moduleName, "Received server command:", aurora.Yellow("NN_BACKUP_ACK"))
-
-	case NNAddressCheckRequest:
-		logging.Info(moduleName, "Command:", aurora.Yellow("NN_ADDRESS_CHECK"))
-
-	case NNAddressCheckReply:
-		logging.Warn(moduleName, "Received server command:", aurora.Yellow("NN_ADDRESS_REPLY"))
-
-	case NNNatifyRequest:
-		logging.Info(moduleName, "Command:", aurora.Yellow("NN_NATIFY_REQUEST"))
-
 	case NNReportRequest:
 		// logging.Info(moduleName, "Command:", aurora.Yellow("NN_REPORT"))
 		session.handleReport(conn, addr, buffer[12:], moduleName, version)
 
-	case NNReportReply:
-		logging.Warn(moduleName, "Received server command:", aurora.Yellow("NN_REPORT_ACK"))
-
 	case NNPreInitRequest:
 		logging.Info(moduleName, "Command:", aurora.Yellow("NN_PREINIT"))
 		session.handlePreinit(conn, addr, buffer[12:], moduleName, version)
-
-	case NNPreInitReply:
-		logging.Warn(moduleName, "Received server command:", aurora.Yellow("NN_PREINIT_ACK"))
 	}
 }
 
@@ -313,9 +315,17 @@ func closeSession(moduleName string, session *NATNEGSession) {
 	defer session.mutex.Unlock()
 	session.Open = false
 
-	// Disconnect each client
+	// Disconnect each waiting or active client so TTL expiry never leaves peers hung.
 	for _, client := range session.Clients {
-		if client.ConnectingIndex == client.Index {
+		if client.ConnectingIndex == client.Index && len(client.Result) > 0 {
+			continue
+		}
+
+		target := client.NegotiateIP
+		if target == "" {
+			target = client.ServerIP
+		}
+		if target == "" || natnegConn == nil {
 			continue
 		}
 
@@ -325,13 +335,59 @@ func closeSession(moduleName string, session *NATNEGSession) {
 		reportAck = append(reportAck, 0x00, client.Index, 0x00)
 		reportAck = append(reportAck, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00)
 
-		addr, err := net.ResolveUDPAddr("udp", client.NegotiateIP)
-		common.ShouldNotError(err)
+		addr, err := net.ResolveUDPAddr("udp", target)
+		if err != nil {
+			logging.Error(moduleName, "Invalid client address on close:", err)
+			continue
+		}
 
 		_, _ = natnegConn.WriteTo(reportAck, addr)
 	}
 
 	logging.Info(moduleName, "Deleted session")
+}
+
+func hostOnly(addr string) string {
+	if addr == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return strings.Trim(addr, "[]")
+}
+
+func sameIP(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ipA := net.ParseIP(a)
+	ipB := net.ParseIP(b)
+	if ipA != nil && ipB != nil {
+		return ipA.Equal(ipB)
+	}
+	return a == b
+}
+
+func (client *NATNEGClient) matchesPeerIP(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	srcHost := hostOnly(addr.String())
+	if srcHost == "" {
+		return false
+	}
+	expected := client.OwnerIP
+	if expected == "" {
+		expected = hostOnly(client.NegotiateIP)
+	}
+	if expected == "" {
+		expected = hostOnly(client.ServerIP)
+	}
+	if expected == "" {
+		return true
+	}
+	return sameIP(expected, srcHost)
 }
 
 func getPortTypeName(portType byte) string {

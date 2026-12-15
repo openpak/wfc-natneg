@@ -168,3 +168,61 @@ func func7e(encxkey []byte, d byte) byte {
 
 	return c
 }
+
+// QR2ChallengeResponse computes the GameSpy QR2 (gsseckey, enctype=0) challenge response
+// for the given challenge string and game secret key. It returns both the standard 3-byte
+// group truncated form (size/3 groups) and the zero-padded form when len(challenge)%3 != 0.
+func QR2ChallengeResponse(challenge, secretKey string) (string, string) {
+	if len(challenge) < 3 || len(secretKey) == 0 {
+		return "", ""
+	}
+	var enctmp [256]byte
+	for i := 0; i < 256; i++ {
+		enctmp[i] = byte(i)
+	}
+	var a byte
+	key := []byte(secretKey)
+	for i := 0; i < 256; i++ {
+		a += enctmp[i] + key[i%len(key)]
+		enctmp[i], enctmp[a] = enctmp[a], enctmp[i]
+	}
+
+	a = 0
+	var b byte
+	src := []byte(challenge)
+	tmp := make([]byte, len(src))
+	for i := 0; i < len(src); i++ {
+		a += src[i] + 1
+		x := enctmp[a]
+		b += x
+		y := enctmp[b]
+		enctmp[b] = x
+		enctmp[a] = y
+		tmp[i] = src[i] ^ enctmp[x+y]
+	}
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	encodeChunks := func(buf []byte) string {
+		chunks := len(buf) / 3
+		out := make([]byte, 0, chunks*4)
+		for i := 0; i < chunks; i++ {
+			p := buf[i*3 : i*3+3]
+			out = append(out,
+				alphabet[p[0]>>2],
+				alphabet[((p[0]&3)<<4)|(p[1]>>4)],
+				alphabet[((p[1]&15)<<2)|(p[2]>>6)],
+				alphabet[p[2]&63],
+			)
+		}
+		return string(out)
+	}
+
+	truncated := encodeChunks(tmp)
+	padded := truncated
+	if rem := len(tmp) % 3; rem != 0 {
+		padBuf := make([]byte, len(tmp)+(3-rem))
+		copy(padBuf, tmp)
+		padded = encodeChunks(padBuf)
+	}
+	return truncated, padded
+}

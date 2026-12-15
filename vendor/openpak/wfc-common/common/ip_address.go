@@ -1,36 +1,38 @@
 package common
 
 import (
+	"net"
 	"strconv"
 	"strings"
 )
 
+func splitHostPortSafe(ip string) (string, uint16) {
+	if ip == "" {
+		return "", 0
+	}
+	if host, portStr, err := net.SplitHostPort(ip); err == nil {
+		port, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil {
+			return host, 0
+		}
+		return host, uint16(port)
+	}
+	return strings.Trim(ip, "[]"), 0
+}
+
 func IPFormatToInt(ip string) (int32, uint16) {
-	port := 0
-
-	if strings.Contains(ip, ":") {
-		ipSplit := strings.Split(ip, ":")
-
-		var err error
-		port, err = strconv.Atoi(ipSplit[1])
-		if err != nil {
-			panic(err)
-		}
-
-		ip = ipSplit[0]
+	host, port := splitHostPortSafe(ip)
+	parsed := net.ParseIP(host)
+	if parsed == nil {
+		return 0, 0
 	}
-
-	var intIP int
-	for i, s := range strings.Split(ip, ".") {
-		val, err := strconv.Atoi(s)
-		if err != nil {
-			panic(err)
-		}
-
-		intIP |= val << (24 - i*8)
+	v4 := parsed.To4()
+	if v4 == nil {
+		// Pure IPv6 cannot be represented as an IPv4 int32; return 0 without panicking.
+		return 0, port
 	}
-
-	return int32(intIP), uint16(port)
+	intIP := uint32(v4[0])<<24 | uint32(v4[1])<<16 | uint32(v4[2])<<8 | uint32(v4[3])
+	return int32(intIP), port
 }
 
 func IPFormatNoPortToInt(ip string) int32 {
@@ -54,21 +56,16 @@ func IPFormatToStringLE(ip string) (string, string) {
 }
 
 func IPFormatBytes(ip string) []byte {
-	if strings.Contains(ip, ":") {
-		ip = strings.Split(ip, ":")[0]
+	host, _ := splitHostPortSafe(ip)
+	parsed := net.ParseIP(host)
+	if parsed == nil {
+		return []byte{0, 0, 0, 0}
 	}
-
-	var bytes []byte
-	for _, s := range strings.Split(ip, ".") {
-		val, err := strconv.Atoi(s)
-		if err != nil {
-			panic(err)
-		}
-
-		bytes = append(bytes, byte(val))
+	v4 := parsed.To4()
+	if v4 == nil {
+		return []byte{0, 0, 0, 0}
 	}
-
-	return bytes
+	return []byte{v4[0], v4[1], v4[2], v4[3]}
 }
 
 var (

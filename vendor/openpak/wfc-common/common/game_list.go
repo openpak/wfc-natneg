@@ -52,6 +52,22 @@ func GetGameInfoByName(name string) *GameInfo {
 	return nil
 }
 
+// LookupLoadedGameInfoByName looks up a game from the already-loaded game list
+// without reading from disk or panicking if the list has not been loaded.
+func LookupLoadedGameInfoByName(name string) *GameInfo {
+	mutex.RLock()
+	defer mutex.RUnlock()
+
+	if !readGameList {
+		return nil
+	}
+	if index, ok := gameListNameLookup[name]; ok && index < len(gameList) {
+		info := gameList[index]
+		return &info
+	}
+	return nil
+}
+
 func GetGameID(name string) int {
 	info := GetGameInfoByName(name)
 	if info != nil {

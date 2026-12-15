@@ -74,5 +74,15 @@ func SendClientMessage(ip string, search uint64, packet []byte) {
 	call("client-message", wfcapi.QR2Request{SenderIP: ip, SearchID: search, Packet: packet})
 }
 func ProcessNATNEGReport(result byte, ip1, ip2 string) {
-	call("natneg-report", wfcapi.QR2Request{Result: result, IP1: ip1, IP2: ip2})
+	ProcessNATNEGReportWithNAT(result, ip1, ip2, "", "")
+}
+func ProcessNATNEGReportWithNAT(result byte, ip1, ip2, nat1, nat2 string) {
+	call("natneg-report", wfcapi.QR2Request{Result: result, IP1: ip1, IP2: ip2, NATClass1: nat1, NATClass2: nat2})
+}
+func ReportNATClass(ip, natClass string) {
+	call("nat-class", wfcapi.QR2Request{IP1: ip, NATClass1: natClass})
+}
+func IsGroupHost(pid, dest uint32, generation string) bool {
+	r, e := call("is-group-host", wfcapi.QR2Request{Generation: generation, ProfileID: pid, DestProfileID: dest})
+	return e == nil && r.Accepted
 }
